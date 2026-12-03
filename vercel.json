@@ -1,8 +1,8 @@
 {
-  "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/api/index.py"
+  "functions": {
+    "app/main.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{tests/**,data/snapshots/**,data/models/*.pt,sounds/leopard/Lion_sound_effect.wav,sounds/tiger/Tiger_sound_effect.wav,sounds/dogs/Seis_perros_ladrando.wav,*.bat,*.sh,Dockerfile,docker-compose.yml,deploy_hf.py}"
     }
-  ]
+  }
 }

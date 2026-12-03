@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .config import ANIMALS, SNAPSHOT_DIR, SOUND_CATEGORIES, STATIC_DIR, SettingsStore
+from .config import ANIMALS, IS_SERVERLESS, SNAPSHOT_DIR, SOUND_CATEGORIES, STATIC_DIR, SettingsStore
 from .engine import Engine
 from .notifier import send_telegram
 
@@ -48,30 +48,44 @@ def default_engine_factory() -> Engine:
     player = SoundPlayer(SoundLibrary())
     notifier = TelegramNotifier(
         lambda: (store.get().telegram_enabled, store.get().telegram_token, store.get().telegram_chat_id),
-        on_sent=storage.mark_notified)
-    return Engine(store, Camera(s.camera_index), Detector, player, storage, notifier)
+        on_sent=storage.mark_notified,
+        synchronous=IS_SERVERLESS,
+    )
+    return Engine(store, Camera(s.camera_index), Detector, player, storage, notifier, serverless=IS_SERVERLESS)
 
 
-def create_app(engine_factory: Callable[[], Engine] = default_engine_factory) -> FastAPI:
+def _make_lifespan(engine_factory: Callable[[], Engine]):
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine = engine_factory()
         app.state.engine = engine
         engine.start(asyncio.get_running_loop())
 
-        async def housekeeping():
-            while True:
-                await asyncio.sleep(6 * 3600)
-                engine.storage.cleanup(engine.store.get().retention_days)
+        task = None
+        if not engine.serverless:
+            async def housekeeping():
+                while True:
+                    await asyncio.sleep(6 * 3600)
+                    engine.storage.cleanup(engine.store.get().retention_days)
 
-        task = asyncio.create_task(housekeeping())
+            task = asyncio.create_task(housekeeping())
         yield
-        task.cancel()
+        if task is not None:
+            task.cancel()
         engine.stop()
 
-    app = FastAPI(title="KrshiBandhu", lifespan=lifespan)
+    return lifespan
 
+
+def _register_routes(app: FastAPI, engine_factory: Callable[[], Engine] = default_engine_factory) -> FastAPI:
     def eng() -> Engine:
+        if not hasattr(app.state, "engine"):
+            engine = engine_factory()
+            app.state.engine = engine
+            try:
+                engine.start(asyncio.get_running_loop())
+            except RuntimeError:
+                engine.start(None)
         return app.state.engine
 
     # ---------------- status / control ----------------
@@ -148,8 +162,8 @@ def create_app(engine_factory: Callable[[], Engine] = default_engine_factory) ->
     def sound_file(category: str, name: str):
         if category not in SOUND_CATEGORIES:
             raise HTTPException(404)
-        p = (eng().player.library.root / category / name).resolve()
-        if p.parent != (eng().player.library.root / category).resolve() or not p.exists():
+        p = eng().player.library.resolve(category, name)
+        if p is None:
             raise HTTPException(404)
         return FileResponse(p)
 
@@ -163,23 +177,30 @@ def create_app(engine_factory: Callable[[], Engine] = default_engine_factory) ->
         data = await file.read()
         if len(data) > 15 * 1024 * 1024:
             raise HTTPException(400, "File too large (max 15 MB)")
-        dest = eng().player.library.root / category / name
+        dest = eng().player.library.save_dir(category) / name
         dest.write_bytes(data)
         return {"saved": f"{category}/{name}"}
 
     @app.post("/api/sounds/{category}/{name}/play")
     def play_sound(category: str, name: str):
-        p = eng().player.library.root / category / name
-        if category not in SOUND_CATEGORIES or not p.exists():
+        if category not in SOUND_CATEGORIES:
+            raise HTTPException(404)
+        p = eng().player.library.resolve(category, name)
+        if p is None:
             raise HTTPException(404)
         return {"played": eng().player.play_file(p)}
 
     @app.delete("/api/sounds/{category}/{name}")
     def delete_sound(category: str, name: str):
-        p = (eng().player.library.root / category / name).resolve()
-        if category not in SOUND_CATEGORIES or p.parent != (eng().player.library.root / category).resolve() or not p.exists():
+        if category not in SOUND_CATEGORIES:
             raise HTTPException(404)
-        p.unlink()
+        p = eng().player.library.resolve(category, name)
+        if p is None:
+            raise HTTPException(404)
+        try:
+            p.unlink()
+        except OSError as e:
+            raise HTTPException(403, f"Built-in sound cannot be deleted in read-only cloud mode: {e}")
         return {"deleted": f"{category}/{name}"}
 
     # ---------------- events / stats ----------------
@@ -302,5 +323,11 @@ def create_app(engine_factory: Callable[[], Engine] = default_engine_factory) ->
     return app
 
 
-# Export top-level "app" for Vercel, Gunicorn, Uvicorn, and ASGI servers
-app = create_app()
+def create_app(engine_factory: Callable[[], Engine] = default_engine_factory) -> FastAPI:
+    instance = FastAPI(title="KrshiBandhu", lifespan=_make_lifespan(engine_factory))
+    return _register_routes(instance, engine_factory)
+
+
+# Top-level FastAPI instance directly visible to Vercel's AST scanner and ASGI servers
+app = FastAPI(title="KrshiBandhu", lifespan=_make_lifespan(default_engine_factory))
+_register_routes(app, default_engine_factory)

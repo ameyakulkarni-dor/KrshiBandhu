@@ -32,8 +32,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
 # Install application dependencies
-COPY --chown=user:user requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY --chown=user:user requirements-local.txt .
+RUN pip install --no-cache-dir -r requirements-local.txt
 
 # Copy application source code with UID 1000 ownership
 COPY --chown=user:user . .

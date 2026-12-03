@@ -2,18 +2,24 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Dict, List
 
 from pydantic import BaseModel, Field, field_validator
 
+IS_SERVERLESS = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+BUNDLED_DATA_DIR = BASE_DIR / "data"
+DATA_DIR = Path("/tmp/krshibandhu/data") if IS_SERVERLESS else BUNDLED_DATA_DIR
 SOUNDS_DIR = BASE_DIR / "sounds"
+UPLOAD_SOUNDS_DIR = Path("/tmp/krshibandhu/sounds") if IS_SERVERLESS else SOUNDS_DIR
 STATIC_DIR = BASE_DIR / "static"
 SNAPSHOT_DIR = DATA_DIR / "snapshots"
 SETTINGS_FILE = DATA_DIR / "settings.json"
+BUNDLED_SETTINGS_FILE = BUNDLED_DATA_DIR / "settings.json"
 DB_FILE = DATA_DIR / "krshibandhu.db"
 
 # Canonical animals the system knows about (person is special: never scared).
@@ -85,11 +91,15 @@ class SettingsStore:
         self._settings = self._load()
 
     def _load(self) -> Settings:
-        if self.path.exists():
-            try:
-                return Settings(**json.loads(self.path.read_text(encoding="utf-8")))
-            except Exception:
-                pass
+        candidates = [self.path]
+        if IS_SERVERLESS and self.path == SETTINGS_FILE and BUNDLED_SETTINGS_FILE != self.path:
+            candidates.append(BUNDLED_SETTINGS_FILE)
+        for p in candidates:
+            if p.exists():
+                try:
+                    return Settings(**json.loads(p.read_text(encoding="utf-8")))
+                except Exception:
+                    pass
         return Settings()
 
     def get(self) -> Settings:

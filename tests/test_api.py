@@ -49,6 +49,7 @@ def test_auto_scare_end_to_end(setup):
     client, engine, detector, env = setup
     detector.next = [det("boar", 0.8)]
     assert wait_for(lambda: env["player"].played)
+    assert wait_for(lambda: client.get("/api/events").json()["total"] >= 1)
     assert env["player"].played[0].split("/")[0] in ("tiger", "leopard")
     ev = client.get("/api/events").json()["items"][0]
     assert ev["animal"] == "boar" and ev["sound"] and ev["snapshot"]
@@ -146,3 +147,41 @@ def test_feed_frame_client(setup, frame):
     res = r.json()
     assert "detections" in res
     assert res["detections"][0]["label"] == "boar"
+
+
+def test_serverless_onnx_end_to_end(tmp_env, frame):
+    import base64
+    from pathlib import Path
+    from fastapi import FastAPI
+    from app.config import BUNDLED_DATA_DIR
+    from app.detector import OnnxDetector
+    from app.main import app as top_level_app
+
+    assert isinstance(top_level_app, FastAPI)
+
+    onnx_file = BUNDLED_DATA_DIR / "models" / "yolov8s-worldv2.onnx"
+    assert onnx_file.exists(), "Expected pre-baked ONNX model for Vercel deployment"
+
+    def factory():
+        return Engine(
+            tmp_env["store"],
+            FakeCamera([frame], fps=1),
+            lambda: OnnxDetector(onnx_file),
+            tmp_env["player"],
+            tmp_env["storage"],
+            serverless=True,
+        )
+
+    srv_app = create_app(factory)
+    with TestClient(srv_app) as client:
+        st = client.get("/api/status").json()
+        assert st["serverless"] is True and st["status"] == "running"
+
+        deer_jpg = (Path(__file__).parent / "samples" / "deer.jpg").read_bytes()
+        data_url = "data:image/jpeg;base64," + base64.b64encode(deer_jpg).decode()
+        r = client.post("/api/feed_frame", json={"image": data_url})
+        assert r.status_code == 200
+        body = r.json()
+        assert any(d["label"] == "deer" for d in body["detections"])
+        assert body["triggered_event"] is not None
+        assert body["triggered_event"]["sound"].split("/")[0] in ("tiger", "leopard")

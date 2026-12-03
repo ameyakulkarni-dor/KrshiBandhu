@@ -40,14 +40,17 @@ def send_telegram(token: str, chat_id: str, text: str, photo: Optional[Path] = N
 
 class TelegramNotifier:
     def __init__(self, get_config: Callable[[], Tuple[bool, str, str]],
-                 on_sent: Optional[Callable[[int], None]] = None, min_interval_s: float = 120):
+                 on_sent: Optional[Callable[[int], None]] = None, min_interval_s: float = 120,
+                 synchronous: bool = False):
         self.get_config = get_config
         self.on_sent = on_sent
         self.min_interval_s = min_interval_s
+        self.synchronous = synchronous
         self._last: Dict[str, float] = {}
         self._q: "queue.Queue" = queue.Queue(maxsize=50)
-        self._t = threading.Thread(target=self._run, name="telegram", daemon=True)
-        self._t.start()
+        if not synchronous:
+            self._t = threading.Thread(target=self._run, name="telegram", daemon=True)
+            self._t.start()
 
     def notify(self, event_id: int, animal: str, sound: Optional[str], photo: Optional[Path],
                suppressed: Optional[str] = None):
@@ -67,6 +70,13 @@ class TelegramNotifier:
         elif suppressed == "disarmed":
             text += "\n(no sound - system disarmed)"
         text += "\n— KrshiBandhu"
+        if self.synchronous:
+            ok, msg = send_telegram(token, chat, text, photo, timeout=6)
+            if ok and self.on_sent:
+                self.on_sent(event_id)
+            elif not ok:
+                log.warning("Telegram send failed: %s", msg)
+            return
         try:
             self._q.put_nowait((event_id, token, chat, text, photo))
         except queue.Full:

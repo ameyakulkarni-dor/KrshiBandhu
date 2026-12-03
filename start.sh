@@ -26,7 +26,7 @@ if [ ! -d ".venv" ]; then
     echo "Installing PyTorch (CPU) and dependencies..."
     .venv/bin/python -m pip install --upgrade pip
     .venv/bin/python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-    .venv/bin/python -m pip install -r requirements.txt
+    .venv/bin/python -m pip install -r requirements-local.txt
 fi
 
 echo "Starting KrshiBandhu..."

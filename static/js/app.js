@@ -199,11 +199,17 @@
     $("#playGrid").innerHTML = animals.map((a) =>
       `<button class="play-btn" data-animal="${a}"><span class="emo">${EMOJI[a]}</span>${an(a)}</button>`).join("");
     $$("#playGrid .play-btn").forEach((b) => b.onclick = async () => {
-      try { const r = await api("/api/play", { method: "POST", body: JSON.stringify({ animal: b.dataset.animal }) }); toast(`🔊 ${r.played}`); }
-      catch (e) { toast(e.message, true); }
+      try {
+        const r = await api("/api/play", { method: "POST", body: JSON.stringify({ animal: b.dataset.animal }) });
+        toast(`🔊 ${r.played}`);
+        if (!state.audio) playScareSound(r.played);
+      } catch (e) { toast(e.message, true); }
     });
   }
-  $("#stopSoundBtn").onclick = () => api("/api/stop-sound", { method: "POST" });
+  $("#stopSoundBtn").onclick = () => {
+    if (activeAudio) { activeAudio.pause(); activeAudio = null; }
+    api("/api/stop-sound", { method: "POST" });
+  };
 
   // ---------- events ----------
   function buildFilter() {
@@ -482,7 +488,7 @@
     renderStatus();
   }
 
-  function captureAndSendBrowserFrame() {
+  async function captureAndSendBrowserFrame() {
     if (!browserCamActive || !videoEl || videoEl.videoWidth === 0 || isSendingFrame) return;
     const ctx = canvasEl.getContext("2d");
     if (canvasEl.width !== videoEl.videoWidth) {
@@ -494,9 +500,41 @@
       drawDetectionsOnCanvas(ctx, state.last_detections);
     }
 
-    const dataUrl = canvasEl.toDataURL("image/jpeg", 0.65);
-    if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+    // IMPORTANT: grab a clean frame BEFORE drawing boxes so the AI analyses raw pixels
+    const rawCanvas = captureAndSendBrowserFrame._raw || (captureAndSendBrowserFrame._raw = document.createElement("canvas"));
+    if (rawCanvas.width !== videoEl.videoWidth) {
+      rawCanvas.width = videoEl.videoWidth;
+      rawCanvas.height = videoEl.videoHeight;
+    }
+    rawCanvas.getContext("2d").drawImage(videoEl, 0, 0, rawCanvas.width, rawCanvas.height);
+    const dataUrl = rawCanvas.toDataURL("image/jpeg", 0.65);
+
+    if (!state.serverless && wsSocket && wsSocket.readyState === WebSocket.OPEN) {
       wsSocket.send(JSON.stringify({ type: "frame", image: dataUrl }));
+      return;
+    }
+
+    isSendingFrame = true;
+    try {
+      const res = await api("/api/feed_frame", {
+        method: "POST",
+        body: JSON.stringify({ image: dataUrl }),
+      });
+      if (res && !res.error) {
+        state.fps = res.fps || state.fps;
+        state.armed = res.armed != null ? res.armed : state.armed;
+        state.status = "running";
+        renderDetections(res.detections || [], Boolean(res.person));
+        renderStatus();
+        if (res.triggered_event && res.triggered_event.sound) {
+          renderLastTrigger(res.triggered_event);
+          showAlert(res.triggered_event);
+        }
+      }
+    } catch (e) {
+      // Transient network hiccup; next frame will retry
+    } finally {
+      isSendingFrame = false;
     }
   }
 
@@ -556,12 +594,23 @@
     applyLang();
     try {
       const s = await api("/api/status");
-      Object.assign(state, s); renderArm(); renderStatus(); renderLastTrigger(s.last_trigger);
+      Object.assign(state, s); renderArm(); renderLastTrigger(s.last_trigger);
       settings = await api("/api/settings");
     } catch { }
-    loadCameras(true);
-    connectWS();
-    startStream();
+    if (state.serverless) {
+      camSourceMode = "browser";
+      if ($("#camSourceMode")) $("#camSourceMode").value = "browser";
+      $("#serverCamControls").classList.add("hidden");
+      $("#browserCamControls").classList.remove("hidden");
+      streamImg.classList.add("hidden");
+      canvasEl.classList.remove("hidden");
+      renderStatus();
+    } else {
+      loadCameras(true);
+      connectWS();
+      startStream();
+      renderStatus();
+    }
   }
   init();
 })();

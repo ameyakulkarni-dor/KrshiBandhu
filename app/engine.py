@@ -5,7 +5,7 @@ import asyncio
 import logging
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 import cv2
 import numpy as np
@@ -38,7 +38,7 @@ def draw_detections(frame: np.ndarray, dets: List[Detection]) -> np.ndarray:
 
 class Engine:
     def __init__(self, store: SettingsStore, camera, detector_factory: Callable[[], object],
-                 player: SoundPlayer, storage: Storage, notifier=None):
+                 player: SoundPlayer, storage: Storage, notifier=None, serverless: bool = False):
         self.store = store
         self.camera = camera
         self.detector_factory = detector_factory
@@ -46,13 +46,16 @@ class Engine:
         self.player = player
         self.storage = storage
         self.notifier = notifier
+        self.serverless = serverless
         self.trigger = TriggerEngine()
-        self.status = "starting"          # starting | loading_model | running | error
+        self.status = "running" if serverless else "starting"   # starting | loading_model | running | error
         self.error: Optional[str] = None
         self.fps = 0.0
         self.last_detections: List[Detection] = []
         self.last_trigger: Optional[Dict] = None
         self._last_person_log = 0.0
+        self._last_client_ts = 0.0
+        self._det_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._subscribers: Set[asyncio.Queue] = set()
@@ -63,6 +66,9 @@ class Engine:
     # ---------- lifecycle ----------
     def start(self, loop: Optional[asyncio.AbstractEventLoop] = None):
         self._loop = loop
+        if self.serverless:
+            self.status = "running"
+            return
         self.camera.start()
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="engine", daemon=True)
@@ -70,6 +76,8 @@ class Engine:
 
     def stop(self):
         self._stop.set()
+        if self.serverless:
+            return
         if self._thread:
             self._thread.join(timeout=5)
         self.camera.stop()
@@ -116,6 +124,7 @@ class Engine:
     def status_dict(self) -> Dict:
         s = self.store.get()
         return {"status": self.status, "error": self.error, "armed": s.armed,
+                "serverless": self.serverless,
                 "fps": round(self.fps, 1), "camera_connected": bool(getattr(self.camera, "connected", False)),
                 "camera_index": s.camera_index, "audio": self.player.available,
                 "last_trigger": self.last_trigger,
@@ -204,10 +213,18 @@ class Engine:
             if s.person_alert:
                 self._notify(ev, "person", None, None)
 
+    def _ensure_detector(self) -> bool:
+        if self.detector is not None:
+            return True
+        with self._det_lock:
+            if self.detector is not None:
+                return True
+            return self._load_detector()
+
     def process_client_frame(self, frame: np.ndarray) -> Dict[str, Any]:
         """Process a frame sent directly by a browser/mobile client."""
-        if self.detector is None or self.status != "running":
-            return {"error": "AI model loading or not ready", "detections": []}
+        if not self._ensure_detector() or self.status != "running":
+            return {"error": self.error or "AI model loading or not ready", "detections": []}
 
         if hasattr(self.camera, "push_frame"):
             self.camera.push_frame(frame)
@@ -215,14 +232,25 @@ class Engine:
         s = self.store.get()
         dets = self.detector.detect(frame, s.confidence)
         now = time.time()
+        if self._last_client_ts > 0:
+            dt = now - self._last_client_ts
+            if dt > 0:
+                self.fps = 0.7 * self.fps + 0.3 * (1.0 / dt)
+        self._last_client_ts = now
+
+        prev_id = self.last_trigger.get("id") if self.last_trigger else None
         self.last_detections = dets
         self.process(frame, dets, now, s)
+        cur_id = self.last_trigger.get("id") if self.last_trigger else None
+        triggered_ev = self.last_trigger if (cur_id is not None and cur_id != prev_id) else None
 
         return {
             "detections": [d.to_dict() for d in dets],
+            "person": any(d.label == "person" for d in dets),
+            "triggered_event": triggered_ev,
             "last_trigger": self.last_trigger,
             "fps": round(self.fps, 1),
-            "armed": s.armed
+            "armed": s.armed,
         }
 
     def _notify(self, ev: Dict, animal: str, sound, suppressed):
