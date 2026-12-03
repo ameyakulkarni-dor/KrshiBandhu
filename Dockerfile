@@ -1,39 +1,50 @@
 # Multi-platform Dockerfile for KrshiBandhu
-# Supports AMD64 and ARM64 (Raspberry Pi 4/5, Cloud VMs, Render, Railway, Hugging Face)
-FROM python:3.11-slim
+# Compatible with Hugging Face Spaces (UID 1000, port 7860), Docker Compose, Render, Railway & Raspberry Pi
+FROM python:3.11-slim-bookworm
 
-# Prevent Python from writing .pyc and enable unbuffered logging
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
-ENV PORT=8000
-ENV HOST=0.0.0.0
-ENV NO_BROWSER=true
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=7860 \
+    HOST=0.0.0.0 \
+    NO_BROWSER=true
 
-# Install system audio, video, and GL dependencies
+# Install system audio, video, and OpenGL dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
     libgomp1 \
     libasound2 \
+    libsm6 \
+    libxext6 \
     curl \
     git \
     && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /app
+# Create non-root user with UID 1000 (required by Hugging Face Spaces)
+RUN useradd -m -u 1000 user
+ENV HOME=/home/user \
+    PATH=/home/user/.local/bin:$PATH
 
-# Install PyTorch CPU build first (smaller image, avoids heavy CUDA binaries)
+WORKDIR $HOME/app
+
+# Install PyTorch CPU build first (avoids 4GB+ CUDA binaries)
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
 # Install application dependencies
-COPY requirements.txt .
+COPY --chown=user:user requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application source code
-COPY . .
+# Copy application source code with UID 1000 ownership
+COPY --chown=user:user . .
 
-# Expose default HTTP ports
-EXPOSE 8000 7860
+# Switch to non-root user and pre-cache YOLO-World + CLIP weights into the image
+USER user
+RUN mkdir -p data/models data/snapshots && \
+    curl -fL https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8s-worldv2.pt -o data/models/yolov8s-worldv2.pt && \
+    python -c "from app.detector import Detector; Detector().warmup()"
 
-# Launch KrshiBandhu bound to all interfaces
+EXPOSE 7860 8000
+
+# Launch KrshiBandhu bound to all interfaces (uses $PORT: 7860 on HF Spaces, 8000 in docker-compose)
 CMD ["python", "run.py", "--host", "0.0.0.0"]

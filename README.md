@@ -1,3 +1,13 @@
+---
+title: KrshiBandhu
+emoji: 🌾
+colorFrom: green
+colorTo: yellow
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # KrshiBandhu (कृषिबंधु) 🌾🐅
 
 AI-powered farm animal deterrent web dashboard designed for opium and high-value crop farms vulnerable to wildlife raids. KrshiBandhu detects crop-raiding animals using open-vocabulary computer vision (**YOLO-World** on CPU), and automatically plays randomized predator sounds to scare them away (e.g. Tiger roar for deer, Nilgai, and wild boars; Hawk/Eagle cry for parrots).
@@ -60,23 +70,20 @@ Access the dashboard at `http://localhost:8000`.
 
 ---
 
-### Option 4: Cloud Deployment (Render / Railway / Hugging Face Spaces)
+### Option 4: Hugging Face Spaces (Recommended Free Cloud Deployment — 16 GB RAM)
+1. Create a free account at [huggingface.co](https://huggingface.co/join) and generate a **Write** token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens).
+2. Run the included 1-command deployer from PowerShell (creates the Docker Space automatically and uploads large `.wav` files via LFS without altering your Git history):
+   ```powershell
+   .venv\Scripts\python.exe deploy_hf.py <your-hf-username>/KrshiBandhu
+   ```
+3. Wait ~3–5 minutes for the Docker image to finish building on Hugging Face, then open `https://<your-hf-username>-krshibandhu.hf.space` on any smartphone or laptop and select **"📱 This Device Camera"** on the Live tab!
+
+### Option 5: Render / Railway Cloud Deployment
 1. **Repository:** Push your fork of this repository to GitHub.
 2. **Render / Railway:**
-   - Create a new **Web Service** connected to your GitHub repository.
-   - Environment: `Python` (or `Docker`).
-   - Build Command:
-     ```bash
-     pip install --upgrade pip && pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu && pip install -r requirements.txt
-     ```
-   - Start Command:
-     ```bash
-     python run.py --host 0.0.0.0
-     ```
+   - Create a new **Web Service** connected to your GitHub repository and select **Docker**.
 3. **Open from any Phone or Laptop:**
-   - Visit your cloud URL (e.g. `https://krshibandhu.onrender.com`).
-   - Select **"📱 This Device Camera"** on the Live tab.
-   - Point your phone camera at the crops — KrshiBandhu analyzes the video in real-time and sounds the predator alarm on your phone!
+   - Visit your cloud URL, select **"📱 This Device Camera"** on the Live tab, and point your phone camera at the crops!
 
 ---
 

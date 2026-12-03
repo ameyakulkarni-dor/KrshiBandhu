@@ -1,0 +1,15 @@
+.git
+.gitignore
+.venv
+venv
+env
+__pycache__
+*.py[cod]
+*$py.class
+.pytest_cache
+data/snapshots
+data/*.db
+data/test_*.jpg
+data/models/*.pt
+Thumbs.db
+.DS_Store
