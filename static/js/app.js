@@ -126,7 +126,9 @@
       ov.classList.toggle("hidden", streamOk);
       if (!streamOk) ovt.textContent = t("connecting");
     }
-    $("#fpsTag").textContent = `${state.fps || 0} fps`;
+    if (!(camSourceMode === "browser" && browserCamActive)) {
+      $("#fpsTag").textContent = `${state.fps || 0} fps`;
+    }
   }
 
   function renderDetections(dets, person) {
@@ -460,7 +462,9 @@
       $("#videoOverlay").classList.add("hidden");
 
       if (frameSendInterval) clearInterval(frameSendInterval);
-      frameSendInterval = setInterval(captureAndSendBrowserFrame, 280);
+      frameSendInterval = null;
+      startRenderLoop();
+      aiLoop();
       toast("📱 " + t("src_browser") + " ✔");
       renderStatus();
     } catch (err) {
@@ -488,28 +492,66 @@
     renderStatus();
   }
 
+  // --- Smooth 30 fps display loop (independent of AI speed) ---
+  const AI_WIDTH = 480;          // model input size; sending bigger frames only wastes bandwidth
+  let aiScale = 1;               // canvas px per AI-frame px
+  let renderRAF = null;
+  let videoFrames = 0, videoFpsT = performance.now(), videoFps = 0;
+
+  function startRenderLoop() {
+    if (renderRAF) cancelAnimationFrame(renderRAF);
+    const draw = () => {
+      if (!browserCamActive) { renderRAF = null; return; }
+      if (videoEl.videoWidth) {
+        if (canvasEl.width !== videoEl.videoWidth) {
+          canvasEl.width = videoEl.videoWidth;
+          canvasEl.height = videoEl.videoHeight;
+        }
+        const ctx = canvasEl.getContext("2d");
+        ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+        const dets = (state.last_detections || []).map(d => ({
+          ...d, box: d.box.map(v => v * aiScale),
+        }));
+        drawDetectionsOnCanvas(ctx, dets);
+        videoFrames++;
+        const now = performance.now();
+        if (now - videoFpsT >= 1000) {
+          videoFps = Math.round(videoFrames * 1000 / (now - videoFpsT));
+          videoFrames = 0; videoFpsT = now;
+          $("#fpsTag").textContent = `🎥 ${videoFps} fps · 🧠 AI ${state.fps || 0}/s`;
+        }
+      }
+      renderRAF = requestAnimationFrame(draw);
+    };
+    renderRAF = requestAnimationFrame(draw);
+  }
+
+  // --- AI loop: send next frame as soon as the previous answer arrives ---
+  async function aiLoop() {
+    while (browserCamActive) {
+      if (!videoEl.videoWidth || isSendingFrame) { await new Promise(r => setTimeout(r, 50)); continue; }
+      await captureAndSendBrowserFrame();
+      if (state.serverless === false && wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+        await new Promise(r => setTimeout(r, 120));
+      }
+    }
+  }
+
   async function captureAndSendBrowserFrame() {
     if (!browserCamActive || !videoEl || videoEl.videoWidth === 0 || isSendingFrame) return;
-    const ctx = canvasEl.getContext("2d");
-    if (canvasEl.width !== videoEl.videoWidth) {
-      canvasEl.width = videoEl.videoWidth;
-      canvasEl.height = videoEl.videoHeight;
-    }
-    ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
-    if (state.last_detections && state.last_detections.length) {
-      drawDetectionsOnCanvas(ctx, state.last_detections);
-    }
 
-    // IMPORTANT: grab a clean frame BEFORE drawing boxes so the AI analyses raw pixels
-    const rawCanvas = captureAndSendBrowserFrame._raw || (captureAndSendBrowserFrame._raw = document.createElement("canvas"));
-    if (rawCanvas.width !== videoEl.videoWidth) {
-      rawCanvas.width = videoEl.videoWidth;
-      rawCanvas.height = videoEl.videoHeight;
-    }
-    rawCanvas.getContext("2d").drawImage(videoEl, 0, 0, rawCanvas.width, rawCanvas.height);
-    const dataUrl = rawCanvas.toDataURL("image/jpeg", 0.65);
+    // Downscale to model size (~25 KB JPEG instead of ~150 KB) for fast upload
+    const raw = captureAndSendBrowserFrame._raw || (captureAndSendBrowserFrame._raw = document.createElement("canvas"));
+    const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
+    const s = Math.min(1, AI_WIDTH / vw);
+    const w = Math.round(vw * s), h = Math.round(vh * s);
+    if (raw.width !== w) { raw.width = w; raw.height = h; }
+    raw.getContext("2d").drawImage(videoEl, 0, 0, w, h);
+    const dataUrl = raw.toDataURL("image/jpeg", 0.6);
+    const sentScale = vw / w;
 
     if (!state.serverless && wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+      aiScale = sentScale;
       wsSocket.send(JSON.stringify({ type: "frame", image: dataUrl }));
       return;
     }
@@ -521,6 +563,7 @@
         body: JSON.stringify({ image: dataUrl }),
       });
       if (res && !res.error) {
+        aiScale = sentScale;
         state.fps = res.fps || state.fps;
         state.armed = res.armed != null ? res.armed : state.armed;
         state.status = "running";
